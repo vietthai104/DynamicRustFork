@@ -172,6 +172,14 @@ pub struct DecodedArt {
     pub is_placeholder_icon: bool,
 }
 
+/// Zodiac presets get capsule ids from here up (index into `zodiac::THEMES`).
+const ZODIAC_PRESET_BASE: u8 = 16;
+
+/// Liquid and every zodiac glass share the flagship Liquid optics (caustics, fresnel, rim).
+fn is_liquid_like(preset_id: u8) -> bool {
+    preset_id == 0 || preset_id >= ZODIAC_PRESET_BASE
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct CapsuleStopKey {
     preset_id: u8,
@@ -791,11 +799,22 @@ impl NativeRenderer {
         art_tint: Option<Rgba>,
     ) {
         let has_live_blur = self.backdrop.is_some();
-        let preset_id = match preset {
-            "frosted" => 1u8,
-            "smoked" => 2u8,
-            "crystal" => 3u8,
+        let zodiac = crate::zodiac::theme(preset);
+        let preset_id = match (zodiac, preset) {
+            (Some((i, _)), _) => ZODIAC_PRESET_BASE + i as u8,
+            (None, "frosted") => 1u8,
+            (None, "smoked") => 2u8,
+            (None, "crystal") => 3u8,
             _ => 0u8,
+        };
+        let zodiac = zodiac.map(|(_, z)| z);
+        // Zodiac glass: the sign's glow replaces the album tint, with art mixed in lightly.
+        let art_tint = match zodiac {
+            Some(z) => {
+                let g = crate::zodiac::blended_glow(z, art_tint.map(|c| (c.r, c.g, c.b)));
+                Some(Rgba::new(g.0, g.1, g.2, 1.0))
+            }
+            None => art_tint,
         };
         let alpha = glass_alpha.clamp(0.20, 0.92);
         let spec = specular.clamp(0.0, 1.0);
@@ -828,7 +847,7 @@ impl NativeRenderer {
         // or signature cool-blue Liquid Glass default when idle/Studio.
         let wt_rgb = art_tint.map(|c| (c.r, c.g, c.b));
         let studio_floor = if is_studio { 0.05 } else { 0.0 };
-        let is_liquid = preset_id == 0;
+        let is_liquid = is_liquid_like(preset_id);
         let boost = if is_liquid { 1.35 } else { 1.0 };
 
         let (c_top, c_mid, c_bot) = match preset_id {
@@ -911,6 +930,27 @@ impl NativeRenderer {
                     )
                 }
             }
+        };
+
+        // Zodiac glass: liquid optics with a sign-colored body. Body alpha follows the
+        // Glass Tint Opacity slider but keeps a floor so the sign's color always reads.
+        let (c_top, c_mid, c_bot) = match (zodiac, wt_rgb) {
+            (Some(z), Some(w)) => {
+                let t = ((alpha - 0.20) / 0.68).clamp(0.0, 1.0);
+                // Higher floor than Liquid: over live blur the desktop otherwise
+                // desaturates the sign color into a dusty neutral.
+                let mid_a = if has_live_blur {
+                    (0.62 + t * 0.26 + studio_floor).clamp(0.62, 0.90)
+                } else {
+                    (0.70 + t * 0.22 + studio_floor).clamp(0.70, 0.94)
+                };
+                (
+                    mix_rgb(z.top, w, 0.22, (mid_a * 0.92).clamp(0.50, 0.86)),
+                    mix_rgb(z.mid, w, 0.10, mid_a),
+                    mix_rgb(z.bot, w, 0.22, (mid_a * 0.96).clamp(0.55, 0.90)),
+                )
+            }
+            _ => (c_top, c_mid, c_bot),
         };
 
         let base = self.make_linear_brush(&[
@@ -1073,7 +1113,8 @@ impl NativeRenderer {
         let Some(ref cache) = self.capsule_brushes else {
             return;
         };
-        let is_liquid = cache.key.preset_id == 0;
+        let is_liquid = is_liquid_like(cache.key.preset_id);
+        let is_zodiac = cache.key.preset_id >= ZODIAC_PRESET_BASE;
         let is_crystal = cache.key.preset_id == 3;
         let spec = specular.clamp(0.0, 1.0);
 
@@ -1104,7 +1145,10 @@ impl NativeRenderer {
             if let Some(art) = ambient_art {
                 if ambient_opacity > 0.01 {
                     if let Some(ref bg_brush) = art.backdrop_brush {
-                        let bg_op = if is_liquid || is_crystal {
+                        let bg_op = if is_zodiac {
+                            // Keep the sign's glass dominant: album art only ghosts through.
+                            (ambient_opacity * crate::zodiac::ART_MIX).clamp(0.0, 0.20)
+                        } else if is_liquid || is_crystal {
                             (ambient_opacity * 0.45).clamp(0.0, 0.34)
                         } else {
                             ambient_opacity.clamp(0.0, 0.65)

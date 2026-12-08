@@ -33,6 +33,7 @@ mod system;
 #[cfg_attr(target_os = "macos", path = "macos/tray.rs")]
 mod tray;
 mod ui;
+mod zodiac;
 
 #[cfg(target_os = "windows")]
 mod win_app;

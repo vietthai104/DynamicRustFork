@@ -1616,6 +1616,10 @@ impl UiState {
                 }
                 WidgetAction::SetGlassPreset(p) => {
                     self.config.glass_preset = p.to_string();
+                    // A zodiac glass brings its sign's accent; the user can still override it.
+                    if let Some((_, z)) = crate::zodiac::theme(p) {
+                        self.config.accent_color = z.accent.to_string();
+                    }
                     effects.push(UiEffect::SaveConfig);
                 }
                 WidgetAction::ToggleAmbientGlow => {
@@ -5469,6 +5473,17 @@ impl UiState {
             accent,
         );
 
+        // Zodiac glass: the sign's constellation as a small emblem in the empty stretch
+        // between the visualizer and the volume control.
+        if let Some((_, z)) = crate::zodiac::theme(&self.config.glass_preset) {
+            let gap_l = cx + pad_x + 128.0 + 44.0;
+            let gap_r = cx + cw - pad_r - 134.0 - 14.0;
+            if gap_r - gap_l >= 60.0 {
+                let fade = if self.ctrl_passthrough { 0.42 } else { 1.0 };
+                draw_constellation(r, z, (gap_l + gap_r) * 0.5, ctrl_y, gap_r - gap_l, 30.0, fade);
+            }
+        }
+
         // Inline Volume (Liquid Glass mute button)
         let vol_btn = RectF {
             x: cx + cw - pad_r - 134.0,
@@ -6209,6 +6224,39 @@ impl UiState {
                     }
                 }
                 y += 42.0;
+
+                // Zodiac Glass: sign-colored glass presets that also set the accent.
+                let zodiac_pills: Vec<(&str, bool, WidgetAction)> = crate::zodiac::THEMES
+                    .iter()
+                    .map(|z| {
+                        let lbl = match z.id {
+                            "aries" => tr.zodiac_aries,
+                            "leo" => tr.zodiac_leo,
+                            other => other,
+                        };
+                        (
+                            lbl,
+                            self.config.glass_preset == z.id,
+                            WidgetAction::SetGlassPreset(z.id),
+                        )
+                    })
+                    .collect();
+                y = self.draw_pills_row(
+                    r,
+                    inner_x,
+                    y,
+                    row_w,
+                    view_y,
+                    view_h,
+                    tr.zodiac_title,
+                    tr.zodiac_sub,
+                    &zodiac_pills,
+                    accent,
+                    family,
+                    fscale,
+                    base_w,
+                    crisp,
+                );
 
                 let op_pct = (self.config.glass_opacity * 100.0).round();
                 let op_sub = i18n::glass_opacity_sub(lang, op_pct);
@@ -7814,6 +7862,33 @@ impl UiState {
                 action: WidgetAction::FocusField(field),
             });
         }
+    }
+}
+
+/// A zodiac sign's star map fitted in a box centered on (`mx`, `my`): soft halo + core per
+/// star (sized by magnitude) and hairline links. Static, so it costs nothing while idle.
+fn draw_constellation(
+    r: &NativeRenderer,
+    z: &crate::zodiac::ZodiacTheme,
+    mx: f32,
+    my: f32,
+    max_w: f32,
+    max_h: f32,
+    fade: f32,
+) {
+    let c = &z.constellation;
+    let pts = c.fit(mx, my, max_w, max_h);
+    let (gr, gg, gb) = z.glow;
+    let core = crate::zodiac::lerp(z.glow, (1.0, 1.0, 1.0), 0.65);
+    let line = Rgba::new(gr, gg, gb, 0.42 * fade);
+    for &(a, b) in c.lines {
+        let (x1, y1, _) = pts[a];
+        let (x2, y2, _) = pts[b];
+        r.draw_line(x1, y1, x2, y2, 0.9, line);
+    }
+    for &(x, y, rad) in &pts {
+        r.fill_circle(x, y, rad * 2.6, Rgba::new(gr, gg, gb, 0.20 * fade));
+        r.fill_circle(x, y, rad, Rgba::new(core.0, core.1, core.2, 0.92 * fade));
     }
 }
 

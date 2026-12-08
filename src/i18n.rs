@@ -67,6 +67,10 @@ pub struct Strings {
     pub ambient_sub: &'static str,
     pub accent_title: &'static str,
     pub accent_sub: &'static str,
+    pub zodiac_title: &'static str,
+    pub zodiac_sub: &'static str,
+    pub zodiac_aries: &'static str,
+    pub zodiac_leo: &'static str,
 
     pub align_title: &'static str,
     pub align_sub: &'static str,
@@ -223,6 +227,10 @@ const EN: Strings = Strings {
     ambient_sub: "Tint glass subtly from active media artwork",
     accent_title: "Accent Color",
     accent_sub: "Visualizer, slider & highlights",
+    zodiac_title: "Zodiac Glass",
+    zodiac_sub: "Sign-colored glass & accent",
+    zodiac_aries: "Aries",
+    zodiac_leo: "Leo",
 
     align_title: "Island Position",
     align_sub: "Drag Island anywhere or pick preset",
@@ -376,6 +384,10 @@ const VI: Strings = Strings {
     ambient_sub: "Hòa màu & làm mờ ảnh bìa nhạc làm nền",
     accent_title: "Màu chủ đạo",
     accent_sub: "Sóng nhạc, thanh trượt & điểm nhấn",
+    zodiac_title: "Kính cung hoàng đạo",
+    zodiac_sub: "Kính & màu nhấn theo cung",
+    zodiac_aries: "Bạch Dương",
+    zodiac_leo: "Sư Tử",
 
     align_title: "Vị trí Island",
     align_sub: "Kéo thả tự do mọi nơi hoặc chọn nhanh",
@@ -529,6 +541,10 @@ const ZH: Strings = Strings {
     ambient_sub: "根据当前播放封面柔化背景光",
     accent_title: "主题强调色",
     accent_sub: "频谱、滑块与高亮颜色",
+    zodiac_title: "星座玻璃",
+    zodiac_sub: "按星座着色的玻璃与强调色",
+    zodiac_aries: "白羊座",
+    zodiac_leo: "狮子座",
 
     align_title: "灵动岛位置",
     align_sub: "随意拖动灵动岛或选择预设位置",

@@ -16,7 +16,7 @@ pub struct QuickApp {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppConfig {
-    pub glass_preset: String,       // "liquid" | "frosted" | "smoked" | "crystal"
+    pub glass_preset: String,       // "liquid" | "frosted" | "smoked" | "crystal" | zodiac id ("aries", "leo")
     pub glass_opacity: f32,         // 0.20..0.88
     pub specular_intensity: f32,    // 0.0..1.0
     pub shadow_intensity: f32,      // 0.0..1.0 (0.0 = Off)

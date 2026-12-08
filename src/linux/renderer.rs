@@ -496,26 +496,46 @@ impl NativeRenderer {
                 _ => (glass_alpha + 0.20).clamp(0.54, 0.90),
             }
         };
-        let tint = ambient_art
-            .map(|a| a.tint)
-            .unwrap_or(Rgba::new(0.18, 0.24, 0.32, 1.0));
-        let t_mix = if ambient_art.is_some() && ambient_opacity > 0.02 {
-            (0.28 * ambient_opacity).clamp(0.0, 0.38)
+        let art_on = ambient_art.is_some() && ambient_opacity > 0.02;
+        let zodiac = crate::zodiac::theme(preset).map(|(_, z)| z);
+        let (tint, top_c, bot_c) = if let Some(z) = zodiac {
+            // Zodiac glass: sign-colored body; album art only leaks in lightly.
+            let art_rgb = ambient_art
+                .filter(|_| art_on)
+                .map(|a| (a.tint.r, a.tint.g, a.tint.b));
+            let g = crate::zodiac::blended_glow(z, art_rgb);
+            let top = crate::zodiac::lerp(z.top, g, 0.22);
+            let bot = crate::zodiac::lerp(z.mid, g, 0.10);
+            (
+                Rgba::new(g.0, g.1, g.2, 1.0),
+                Rgba::new(top.0, top.1, top.2, a_base),
+                Rgba::new(bot.0, bot.1, bot.2, (a_base + 0.06).min(0.96)),
+            )
         } else {
-            0.0
+            let tint = ambient_art
+                .map(|a| a.tint)
+                .unwrap_or(Rgba::new(0.18, 0.24, 0.32, 1.0));
+            let t_mix = if art_on {
+                (0.28 * ambient_opacity).clamp(0.0, 0.38)
+            } else {
+                0.0
+            };
+            (
+                tint,
+                Rgba::new(
+                    0.09 * (1.0 - t_mix) + tint.r * t_mix,
+                    0.10 * (1.0 - t_mix) + tint.g * t_mix,
+                    0.13 * (1.0 - t_mix) + tint.b * t_mix,
+                    a_base,
+                ),
+                Rgba::new(
+                    0.04 * (1.0 - t_mix) + tint.r * t_mix * 0.65,
+                    0.05 * (1.0 - t_mix) + tint.g * t_mix * 0.65,
+                    0.07 * (1.0 - t_mix) + tint.b * t_mix * 0.65,
+                    (a_base + 0.06).min(0.96),
+                ),
+            )
         };
-        let top_c = Rgba::new(
-            0.09 * (1.0 - t_mix) + tint.r * t_mix,
-            0.10 * (1.0 - t_mix) + tint.g * t_mix,
-            0.13 * (1.0 - t_mix) + tint.b * t_mix,
-            a_base,
-        );
-        let bot_c = Rgba::new(
-            0.04 * (1.0 - t_mix) + tint.r * t_mix * 0.65,
-            0.05 * (1.0 - t_mix) + tint.g * t_mix * 0.65,
-            0.07 * (1.0 - t_mix) + tint.b * t_mix * 0.65,
-            (a_base + 0.06).min(0.96),
-        );
         if let Some(grad) = LinearGradient::new(
             Point::from_xy(x, y),
             Point::from_xy(x, y + h),
@@ -548,8 +568,13 @@ impl NativeRenderer {
                 let draw_h = bp.height() as f32 * cover_s;
                 let ox = x * self.scale + (w * self.scale - draw_w) * 0.5;
                 let oy = y * self.scale + (h * self.scale - draw_h) * 0.5;
+                let art_op = if zodiac.is_some() {
+                    (crate::zodiac::ART_MIX * 0.5 * ambient_opacity).clamp(0.0, 0.18)
+                } else {
+                    (0.28 * ambient_opacity).clamp(0.0, 0.36)
+                };
                 let pm_paint = tiny_skia::PixmapPaint {
-                    opacity: (0.28 * ambient_opacity).clamp(0.0, 0.36),
+                    opacity: art_op,
                     quality: tiny_skia::FilterQuality::Bilinear,
                     ..Default::default()
                 };
