@@ -4,7 +4,7 @@ use cosmic_text::{
 use std::cell::RefCell;
 use std::collections::HashMap;
 use tiny_skia::{
-    Color, FillRule, GradientStop, LineCap, LinearGradient, Mask, Paint, Path, PathBuilder,
+    Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Mask, Paint, Path, PathBuilder,
     Pixmap, Point, RadialGradient, Rect, SpreadMode, Stroke, Transform,
 };
 
@@ -354,6 +354,110 @@ impl NativeRenderer {
         let stroke = Stroke {
             width: stroke_w,
             line_cap: LineCap::Round,
+            ..Default::default()
+        };
+        let tf = self.transform();
+        let clip = self.active_clip();
+        self.pixmap
+            .borrow_mut()
+            .stroke_path(&path, &paint, &stroke, tf, clip.as_ref());
+    }
+
+    /// Rounded rect filled with a vertical top → mid (55%) → bottom gradient.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_rounded_rect_vgradient(
+        &self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        r: f32,
+        stops: [Rgba; 3],
+        opacity: f32,
+    ) {
+        if opacity <= 0.001 {
+            return;
+        }
+        let Some(path) = Self::rounded_rect_path(x, y, w, h, r) else {
+            return;
+        };
+        let op = opacity.clamp(0.0, 1.0);
+        let c = |v: Rgba| Rgba::new(v.r, v.g, v.b, v.a * op).to_skia();
+        let Some(shader) = LinearGradient::new(
+            Point::from_xy(x, y),
+            Point::from_xy(x, y + h),
+            vec![
+                GradientStop::new(0.0, c(stops[0])),
+                GradientStop::new(0.55, c(stops[1])),
+                GradientStop::new(1.0, c(stops[2])),
+            ],
+            SpreadMode::Pad,
+            Transform::identity(),
+        ) else {
+            return;
+        };
+        let paint = Paint {
+            shader,
+            anti_alias: true,
+            ..Default::default()
+        };
+        let tf = self.transform();
+        let clip = self.active_clip();
+        self.pixmap
+            .borrow_mut()
+            .fill_path(&path, &paint, FillRule::Winding, tf, clip.as_ref());
+    }
+
+    /// Strokes a zodiac glyph (24 × 24 design box) into a `size` × `size` square at (`x`, `y`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn stroke_glyph(
+        &self,
+        _key: &'static str,
+        glyph: &[crate::zodiac::G],
+        x: f32,
+        y: f32,
+        size: f32,
+        stroke_w: f32,
+        color: Rgba,
+    ) {
+        use crate::zodiac::PathOp;
+        if size <= 0.0 || color.a <= 0.001 {
+            return;
+        }
+        let k = size / 24.0;
+        let p = |px: f32, py: f32| (x + px * k, y + py * k);
+        let mut pb = PathBuilder::new();
+        for op in crate::zodiac::glyph_ops(glyph) {
+            match op {
+                PathOp::Move(a, b) => {
+                    let (a, b) = p(a, b);
+                    pb.move_to(a, b);
+                }
+                PathOp::Line(a, b) => {
+                    let (a, b) = p(a, b);
+                    pb.line_to(a, b);
+                }
+                PathOp::Cubic(a, b, c, d, e, f) => {
+                    let (a, b) = p(a, b);
+                    let (c, d) = p(c, d);
+                    let (e, f) = p(e, f);
+                    pb.cubic_to(a, b, c, d, e, f);
+                }
+                PathOp::Close => pb.close(),
+            }
+        }
+        let Some(path) = pb.finish() else {
+            return;
+        };
+        let mut paint = Paint {
+            anti_alias: true,
+            ..Default::default()
+        };
+        paint.set_color(color.to_skia());
+        let stroke = Stroke {
+            width: stroke_w,
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
             ..Default::default()
         };
         let tf = self.transform();

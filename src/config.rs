@@ -21,6 +21,11 @@ pub struct AppConfig {
     pub specular_intensity: f32,    // 0.0..1.0
     pub shadow_intensity: f32,      // 0.0..1.0 (0.0 = Off)
     pub accent_color: String,       // hex color
+    /// Accent the user had before switching from a regular glass to a zodiac glass; restored
+    /// when they leave zodiac glass again.
+    pub pre_zodiac_accent: Option<String>,
+    /// Glass preset the user had before picking a zodiac glass (target of "deselect sign").
+    pub pre_zodiac_preset: Option<String>,
     pub dock_position: String,      // "taskbar-left" | "top-center" | "top-left" | "top-right" | "custom"
     pub top_offset: i32,            // 0..60
     pub horizontal_offset: i32,     // -300..300
@@ -100,6 +105,8 @@ impl Default for AppConfig {
             specular_intensity: 0.86,
             shadow_intensity: 0.45,
             accent_color: "#38bdf8".to_string(),
+            pre_zodiac_accent: None,
+            pre_zodiac_preset: None,
             dock_position: "top-center".to_string(),
             top_offset: 10,
             horizontal_offset: 0,
@@ -258,4 +265,100 @@ pub fn save_config(cfg: &AppConfig) -> Result<(), String> {
     }
     let json = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
     fs::write(path, json).map_err(|e| e.to_string())
+}
+
+impl AppConfig {
+    /// Switches the glass preset, managing the zodiac accent hand-off:
+    /// - regular → zodiac: remember the user's accent and preset, then take the sign's accent;
+    /// - zodiac → zodiac: take the new sign's accent, keep what was remembered;
+    /// - zodiac → regular: give back the remembered accent, unless the user picked a custom
+    ///   accent while the sign was active (their later choice wins).
+    pub fn set_glass_preset(&mut self, preset: &str) {
+        use crate::zodiac::theme;
+        match (theme(&self.glass_preset), theme(preset)) {
+            (None, Some((_, z))) => {
+                self.pre_zodiac_accent = Some(self.accent_color.clone());
+                self.pre_zodiac_preset = Some(self.glass_preset.clone());
+                self.accent_color = z.accent.to_string();
+            }
+            (Some(_), Some((_, z))) => {
+                self.accent_color = z.accent.to_string();
+            }
+            (Some((_, old)), None) => {
+                if let Some(prev) = self.pre_zodiac_accent.take() {
+                    if self.accent_color.eq_ignore_ascii_case(old.accent) {
+                        self.accent_color = prev;
+                    }
+                }
+                self.pre_zodiac_preset = None;
+            }
+            (None, None) => {}
+        }
+        self.glass_preset = preset.to_string();
+    }
+
+    /// Deselects the zodiac glass: back to the preset (and accent) the user had before.
+    pub fn clear_zodiac(&mut self) {
+        if crate::zodiac::theme(&self.glass_preset).is_none() {
+            return;
+        }
+        let back = self
+            .pre_zodiac_preset
+            .clone()
+            .filter(|p| crate::zodiac::theme(p).is_none() && !p.is_empty())
+            .unwrap_or_else(|| AppConfig::default().glass_preset);
+        self.set_glass_preset(&back);
+    }
+}
+
+#[cfg(test)]
+mod zodiac_accent_tests {
+    use super::AppConfig;
+
+    fn cfg(preset: &str, accent: &str) -> AppConfig {
+        AppConfig {
+            glass_preset: preset.into(),
+            accent_color: accent.into(),
+            ..AppConfig::default()
+        }
+    }
+
+    #[test]
+    fn leaving_zodiac_restores_previous_accent() {
+        let mut c = cfg("smoked", "#38bdf8");
+        c.set_glass_preset("leo");
+        assert_eq!(c.accent_color, "#f5b301");
+        c.set_glass_preset("aries");
+        assert_eq!(c.accent_color, "#ff5a3c");
+        c.set_glass_preset("frosted");
+        assert_eq!(c.glass_preset, "frosted");
+        assert_eq!(c.accent_color, "#38bdf8");
+        assert!(c.pre_zodiac_accent.is_none() && c.pre_zodiac_preset.is_none());
+    }
+
+    #[test]
+    fn deselect_returns_to_previous_preset_and_accent() {
+        let mut c = cfg("smoked", "#a78bfa");
+        c.set_glass_preset("aries");
+        c.clear_zodiac();
+        assert_eq!(c.glass_preset, "smoked");
+        assert_eq!(c.accent_color, "#a78bfa");
+    }
+
+    #[test]
+    fn custom_accent_chosen_during_zodiac_is_kept() {
+        let mut c = cfg("liquid", "#38bdf8");
+        c.set_glass_preset("leo");
+        c.accent_color = "#22c55e".into();
+        c.set_glass_preset("liquid");
+        assert_eq!(c.accent_color, "#22c55e");
+    }
+
+    #[test]
+    fn legacy_zodiac_config_without_memory_keeps_accent() {
+        let mut c = cfg("leo", "#f5b301");
+        c.clear_zodiac();
+        assert_eq!(c.glass_preset, "liquid");
+        assert_eq!(c.accent_color, "#f5b301");
+    }
 }

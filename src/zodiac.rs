@@ -87,7 +87,214 @@ const LEO_LINES: [(usize, usize); 10] = [
     (6, 7),
 ];
 
-#[allow(dead_code)]
+/// One stroke command of a sign glyph, in a 24 × 24 box (y down).
+/// `O` is a full circle (cx, cy, r) drawn as its own closed figure.
+#[derive(Clone, Copy, Debug)]
+pub enum G {
+    M(f32, f32),
+    L(f32, f32),
+    C(f32, f32, f32, f32, f32, f32),
+    O(f32, f32, f32),
+}
+
+/// A path command after circles are expanded into cubic Béziers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PathOp {
+    Move(f32, f32),
+    Line(f32, f32),
+    Cubic(f32, f32, f32, f32, f32, f32),
+    Close,
+}
+
+/// Expands a glyph into plain move / line / cubic ops (both renderers build paths from this).
+pub fn glyph_ops(glyph: &[G]) -> Vec<PathOp> {
+    const K: f32 = 0.552_284_8;
+    let mut out = Vec::with_capacity(glyph.len() + 8);
+    for &g in glyph {
+        match g {
+            G::M(x, y) => out.push(PathOp::Move(x, y)),
+            G::L(x, y) => out.push(PathOp::Line(x, y)),
+            G::C(a, b, c, d, e, f) => out.push(PathOp::Cubic(a, b, c, d, e, f)),
+            G::O(cx, cy, r) => {
+                let k = r * K;
+                out.push(PathOp::Move(cx + r, cy));
+                out.push(PathOp::Cubic(cx + r, cy + k, cx + k, cy + r, cx, cy + r));
+                out.push(PathOp::Cubic(cx - k, cy + r, cx - r, cy + k, cx - r, cy));
+                out.push(PathOp::Cubic(cx - r, cy - k, cx - k, cy - r, cx, cy - r));
+                out.push(PathOp::Cubic(cx + k, cy - r, cx + r, cy - k, cx + r, cy));
+                out.push(PathOp::Close);
+            }
+        }
+    }
+    out
+}
+
+/// A zodiac sign as the picker lists it: every sign has a glyph and dates, but only signs
+/// with an entry in `THEMES` can be picked (the rest show as "coming soon").
+pub struct ZodiacSign {
+    pub id: &'static str,
+    pub element: Element,
+    /// (month, day) of the first and last day, tropical zodiac.
+    pub start: (u8, u8),
+    pub end: (u8, u8),
+    pub glyph: &'static [G],
+}
+
+impl ZodiacSign {
+    pub fn theme(&self) -> Option<(usize, &'static ZodiacTheme)> {
+        theme(self.id)
+    }
+}
+
+use G::{C, L, M, O};
+
+/// All 12 signs in calendar order of their start date (Aquarius first).
+#[rustfmt::skip]
+pub const SIGNS: [ZodiacSign; 12] = [
+    ZodiacSign {
+        id: "aquarius",
+        element: Element::Air,
+        start: (1, 20),
+        end: (2, 18),
+        glyph: &[
+            M(3.0, 10.0), L(6.5, 7.0), L(10.0, 10.0), L(13.5, 7.0), L(17.0, 10.0), L(20.5, 7.0),
+            M(3.0, 17.0), L(6.5, 14.0), L(10.0, 17.0), L(13.5, 14.0), L(17.0, 17.0), L(20.5, 14.0),
+        ],
+    },
+    ZodiacSign {
+        id: "pisces",
+        element: Element::Water,
+        start: (2, 19),
+        end: (3, 20),
+        glyph: &[
+            M(5.0, 3.0), C(10.0, 7.0, 10.0, 17.0, 5.0, 21.0),
+            M(19.0, 3.0), C(14.0, 7.0, 14.0, 17.0, 19.0, 21.0),
+            M(6.5, 12.0), L(17.5, 12.0),
+        ],
+    },
+    ZodiacSign {
+        id: "aries",
+        element: Element::Fire,
+        start: (3, 21),
+        end: (4, 19),
+        glyph: &[
+            M(12.0, 21.0), L(12.0, 10.0), C(12.0, 4.0, 7.5, 2.5, 5.0, 4.5),
+            C(3.0, 6.2, 3.8, 9.5, 6.2, 9.8),
+            M(12.0, 10.0), C(12.0, 4.0, 16.5, 2.5, 19.0, 4.5),
+            C(21.0, 6.2, 20.2, 9.5, 17.8, 9.8),
+        ],
+    },
+    ZodiacSign {
+        id: "taurus",
+        element: Element::Earth,
+        start: (4, 20),
+        end: (5, 20),
+        glyph: &[
+            M(3.0, 3.5), C(4.5, 8.5, 8.5, 9.5, 12.0, 9.5), C(15.5, 9.5, 19.5, 8.5, 21.0, 3.5),
+            O(12.0, 15.0, 5.5),
+        ],
+    },
+    ZodiacSign {
+        id: "gemini",
+        element: Element::Air,
+        start: (5, 21),
+        end: (6, 20),
+        glyph: &[
+            M(4.5, 4.0), C(9.0, 5.6, 15.0, 5.6, 19.5, 4.0),
+            M(4.5, 20.0), C(9.0, 18.4, 15.0, 18.4, 19.5, 20.0),
+            M(9.0, 5.2), L(9.0, 18.8),
+            M(15.0, 5.2), L(15.0, 18.8),
+        ],
+    },
+    ZodiacSign {
+        id: "cancer",
+        element: Element::Water,
+        start: (6, 21),
+        end: (7, 22),
+        glyph: &[
+            O(7.0, 9.0, 3.0),
+            M(7.0, 6.0), C(11.0, 3.5, 17.0, 3.8, 21.0, 7.5),
+            O(17.0, 15.0, 3.0),
+            M(17.0, 18.0), C(13.0, 20.5, 7.0, 20.2, 3.0, 16.5),
+        ],
+    },
+    ZodiacSign {
+        id: "leo",
+        element: Element::Fire,
+        start: (7, 23),
+        end: (8, 22),
+        glyph: &[
+            O(7.0, 14.0, 3.5),
+            M(10.5, 13.5), C(9.5, 8.0, 10.5, 3.0, 15.0, 3.0), C(19.5, 3.0, 20.5, 8.0, 17.5, 12.0),
+            C(15.0, 15.5, 14.5, 18.0, 16.5, 20.0), C(18.0, 21.5, 20.5, 21.0, 21.0, 19.0),
+        ],
+    },
+    ZodiacSign {
+        id: "virgo",
+        element: Element::Earth,
+        start: (8, 23),
+        end: (9, 22),
+        glyph: &[
+            M(3.0, 6.5), C(4.5, 5.0, 6.0, 5.5, 6.0, 8.0), L(6.0, 19.0),
+            M(6.0, 8.0), C(6.0, 5.0, 10.0, 5.0, 10.0, 8.0), L(10.0, 19.0),
+            M(10.0, 8.0), C(10.0, 5.0, 14.0, 5.0, 14.0, 8.0), L(14.0, 16.5),
+            C(14.0, 19.5, 17.0, 21.0, 20.0, 19.0),
+            M(14.0, 13.5), C(16.5, 10.5, 21.0, 11.0, 20.5, 15.0), C(20.0, 18.0, 17.0, 19.5, 13.5, 21.0),
+        ],
+    },
+    ZodiacSign {
+        id: "libra",
+        element: Element::Air,
+        start: (9, 23),
+        end: (10, 22),
+        glyph: &[
+            M(3.0, 20.0), L(21.0, 20.0),
+            M(3.0, 16.0), L(8.5, 16.0), C(6.8, 14.5, 6.2, 12.5, 6.6, 10.6),
+            C(7.6, 6.0, 16.4, 6.0, 17.4, 10.6), C(17.8, 12.5, 17.2, 14.5, 15.5, 16.0), L(21.0, 16.0),
+        ],
+    },
+    ZodiacSign {
+        id: "scorpio",
+        element: Element::Water,
+        start: (10, 23),
+        end: (11, 21),
+        glyph: &[
+            M(3.0, 6.5), C(4.5, 5.0, 6.0, 5.5, 6.0, 8.0), L(6.0, 19.0),
+            M(6.0, 8.0), C(6.0, 5.0, 10.0, 5.0, 10.0, 8.0), L(10.0, 19.0),
+            M(10.0, 8.0), C(10.0, 5.0, 14.0, 5.0, 14.0, 8.0), L(14.0, 17.0),
+            C(14.0, 19.5, 16.5, 20.5, 19.5, 19.0),
+            M(17.0, 16.5), L(19.8, 19.0), L(17.2, 21.5),
+        ],
+    },
+    ZodiacSign {
+        id: "sagittarius",
+        element: Element::Fire,
+        start: (11, 22),
+        end: (12, 21),
+        glyph: &[
+            M(4.0, 20.0), L(20.0, 4.0),
+            M(12.5, 4.0), L(20.0, 4.0), L(20.0, 11.5),
+            M(7.5, 11.0), L(13.0, 16.5),
+        ],
+    },
+    ZodiacSign {
+        id: "capricorn",
+        element: Element::Earth,
+        start: (12, 22),
+        end: (1, 19),
+        glyph: &[
+            M(3.0, 6.0), C(5.0, 6.0, 6.0, 8.0, 6.5, 10.0), L(8.5, 18.0), L(11.0, 7.5),
+            C(11.8, 4.5, 13.5, 5.5, 13.5, 9.0), L(13.5, 14.5),
+            O(17.1, 14.5, 3.6),
+            M(13.5, 15.0), C(12.5, 18.5, 10.5, 20.5, 7.5, 21.0),
+        ],
+    },
+];
+
+pub fn sign(id: &str) -> Option<&'static ZodiacSign> {
+    SIGNS.iter().find(|s| s.id == id)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Element {
     Fire,
@@ -182,6 +389,41 @@ mod tests {
             let pts = c.fit(100.0, 50.0, 80.0, 30.0);
             for &(x, y, _) in &pts {
                 assert!((60.0..=140.0).contains(&x) && (35.0..=65.0).contains(&y));
+            }
+        }
+    }
+
+    #[test]
+    fn signs_are_complete_and_in_calendar_order() {
+        assert_eq!(SIGNS[0].id, "aquarius");
+        for (i, a) in SIGNS.iter().enumerate() {
+            for b in &SIGNS[i + 1..] {
+                assert_ne!(a.id, b.id);
+            }
+            if i > 0 {
+                assert!(a.start > SIGNS[i - 1].start, "{} out of calendar order", a.id);
+            }
+            assert!(!a.glyph.is_empty());
+        }
+        // Every pickable theme must be one of the 12 signs.
+        for t in &THEMES {
+            assert!(sign(t.id).is_some(), "theme {} has no sign", t.id);
+        }
+    }
+
+    #[test]
+    fn glyphs_stay_in_their_box() {
+        for s in &SIGNS {
+            assert!(matches!(s.glyph[0], G::M(..) | G::O(..)), "{} must start with a move", s.id);
+            for op in glyph_ops(s.glyph) {
+                let pts: &[f32] = &match op {
+                    PathOp::Move(x, y) | PathOp::Line(x, y) => vec![x, y],
+                    PathOp::Cubic(a, b, c, d, e, f) => vec![a, b, c, d, e, f],
+                    PathOp::Close => vec![],
+                };
+                for &v in pts {
+                    assert!((0.5..=23.5).contains(&v), "{} glyph point {v} outside box", s.id);
+                }
             }
         }
     }

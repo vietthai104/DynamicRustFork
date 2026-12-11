@@ -1,4 +1,5 @@
 use crate::backdrop::CompositionBackdrop;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
@@ -6,13 +7,15 @@ use windows::core::{Interface, PCWSTR};
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED,
-    D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F,
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
+    D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP,
+    D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateDevice, ID2D1Bitmap, ID2D1Bitmap1, ID2D1BitmapBrush, ID2D1Device, ID2D1DeviceContext,
     ID2D1Factory, ID2D1Factory1, ID2D1GradientStopCollection, ID2D1LinearGradientBrush,
-    ID2D1RadialGradientBrush, ID2D1RenderTarget, ID2D1SolidColorBrush,
+    ID2D1PathGeometry1, ID2D1RadialGradientBrush, ID2D1RenderTarget, ID2D1SolidColorBrush,
+    ID2D1StrokeStyle, D2D1_LINE_JOIN_ROUND,
     D2D1_BITMAP_BRUSH_PROPERTIES, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
     D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
     D2D1_CAP_STYLE_ROUND, D2D1_CREATION_PROPERTIES, D2D1_DEBUG_LEVEL_NONE,
@@ -239,6 +242,12 @@ pub struct NativeRenderer {
     wic: Option<IWICImagingFactory>,
     brush: ID2D1SolidColorBrush,
     round_stroke: Option<windows::Win32::Graphics::Direct2D::ID2D1StrokeStyle>,
+    /// Round caps + round joins for zodiac glyph strokes.
+    glyph_stroke: Option<ID2D1StrokeStyle>,
+    /// Zodiac glyph outlines in their 24 × 24 box, built once per sign and scaled by transform.
+    glyph_cache: RefCell<HashMap<&'static str, ID2D1PathGeometry1>>,
+    /// Vertical 3-stop gradient brushes keyed by packed RGB stops (zodiac picker tiles).
+    vgrad_cache: RefCell<HashMap<(u32, u32, u32), ID2D1LinearGradientBrush>>,
     capsule_brushes: Option<CapsuleBrushCache>,
     glass_panel_brushes: Option<GlassPanelCache>,
     btn_brushes: HashMap<GlassBtnKey, (ID2D1LinearGradientBrush, ID2D1LinearGradientBrush)>,
@@ -403,6 +412,18 @@ impl NativeRenderer {
             )
             .ok();
 
+            let glyph_stroke = ID2D1Factory::CreateStrokeStyle(
+                &d2d_factory,
+                &D2D1_STROKE_STYLE_PROPERTIES {
+                    startCap: D2D1_CAP_STYLE_ROUND,
+                    endCap: D2D1_CAP_STYLE_ROUND,
+                    lineJoin: D2D1_LINE_JOIN_ROUND,
+                    ..Default::default()
+                },
+                None,
+            )
+            .ok();
+
             let mut renderer = Self {
                 _d3d_device: d3d_device,
                 d3d_context,
@@ -420,6 +441,9 @@ impl NativeRenderer {
                 wic: None,
                 brush,
                 round_stroke,
+                glyph_stroke,
+                glyph_cache: RefCell::new(HashMap::with_capacity(12)),
+                vgrad_cache: RefCell::new(HashMap::with_capacity(12)),
                 capsule_brushes: None,
                 glass_panel_brushes: None,
                 btn_brushes: HashMap::with_capacity(16),
@@ -731,6 +755,140 @@ impl NativeRenderer {
             let _ = sink.Close();
             self.set_brush(color);
             self.dc.FillGeometry(&geo, &self.brush, None);
+        }
+    }
+
+    /// Rounded rect filled with a vertical top → mid (55%) → bottom gradient. Brushes are
+    /// cached per stop set and only re-pointed per draw, so steady frames allocate nothing.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_rounded_rect_vgradient(
+        &self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        r: f32,
+        stops: [Rgba; 3],
+        opacity: f32,
+    ) {
+        if w <= 0.0 || h <= 0.0 || opacity <= 0.001 {
+            return;
+        }
+        let pack = |c: Rgba| {
+            ((c.r.clamp(0.0, 1.0) * 255.0) as u32) << 16
+                | ((c.g.clamp(0.0, 1.0) * 255.0) as u32) << 8
+                | (c.b.clamp(0.0, 1.0) * 255.0) as u32
+        };
+        let key = (pack(stops[0]), pack(stops[1]), pack(stops[2]));
+        let mut cache = self.vgrad_cache.borrow_mut();
+        let brush = match cache.entry(key) {
+            std::collections::hash_map::Entry::Occupied(o) => o.into_mut(),
+            std::collections::hash_map::Entry::Vacant(v) => {
+                let gs = [
+                    D2D1_GRADIENT_STOP { position: 0.0, color: stops[0].to_d2d() },
+                    D2D1_GRADIENT_STOP { position: 0.55, color: stops[1].to_d2d() },
+                    D2D1_GRADIENT_STOP { position: 1.0, color: stops[2].to_d2d() },
+                ];
+                let Some(b) = self.make_linear_brush(&gs) else {
+                    return;
+                };
+                v.insert(b)
+            }
+        };
+        let rad = r.min(w * 0.5).min(h * 0.5).max(0.0);
+        let rr = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h },
+            radiusX: rad,
+            radiusY: rad,
+        };
+        unsafe {
+            brush.SetStartPoint(D2D_POINT_2F { x, y });
+            brush.SetEndPoint(D2D_POINT_2F { x, y: y + h });
+            brush.SetOpacity(opacity.clamp(0.0, 1.0));
+            self.dc.FillRoundedRectangle(&rr, &*brush);
+        }
+    }
+
+    /// Strokes a zodiac glyph (24 × 24 design box) into a `size` × `size` square at (`x`, `y`).
+    /// The outline is built once per sign; each draw only swaps the device transform.
+    #[allow(clippy::too_many_arguments)]
+    pub fn stroke_glyph(
+        &self,
+        key: &'static str,
+        glyph: &[crate::zodiac::G],
+        x: f32,
+        y: f32,
+        size: f32,
+        stroke: f32,
+        color: Rgba,
+    ) {
+        if size <= 0.0 || color.a <= 0.001 {
+            return;
+        }
+        let mut cache = self.glyph_cache.borrow_mut();
+        let geo = match cache.entry(key) {
+            std::collections::hash_map::Entry::Occupied(o) => o.into_mut(),
+            std::collections::hash_map::Entry::Vacant(v) => {
+                let Some(g) = self.build_glyph_geometry(glyph) else {
+                    return;
+                };
+                v.insert(g)
+            }
+        };
+        let k = size / 24.0;
+        self.set_brush(color);
+        unsafe {
+            let mut old = Matrix3x2::default();
+            self.dc.GetTransform(&mut old);
+            let m = Matrix3x2 {
+                M11: k * old.M11,
+                M12: k * old.M12,
+                M21: k * old.M21,
+                M22: k * old.M22,
+                M31: x * old.M11 + y * old.M21 + old.M31,
+                M32: x * old.M12 + y * old.M22 + old.M32,
+            };
+            self.dc.SetTransform(&m);
+            self.dc.DrawGeometry(&*geo, &self.brush, stroke / k, self.glyph_stroke.as_ref());
+            self.dc.SetTransform(&old);
+        }
+    }
+
+    fn build_glyph_geometry(&self, glyph: &[crate::zodiac::G]) -> Option<ID2D1PathGeometry1> {
+        use crate::zodiac::PathOp;
+        let pt = |x: f32, y: f32| D2D_POINT_2F { x, y };
+        unsafe {
+            let geo = self.d2d_factory.CreatePathGeometry().ok()?;
+            let sink = geo.Open().ok()?;
+            let mut open = false;
+            for op in crate::zodiac::glyph_ops(glyph) {
+                match op {
+                    PathOp::Move(x, y) => {
+                        if open {
+                            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                        }
+                        sink.BeginFigure(pt(x, y), D2D1_FIGURE_BEGIN_HOLLOW);
+                        open = true;
+                    }
+                    PathOp::Line(x, y) => sink.AddLine(pt(x, y)),
+                    PathOp::Cubic(a, b, c, d, e, f) => sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                        point1: pt(a, b),
+                        point2: pt(c, d),
+                        point3: pt(e, f),
+                    }),
+                    PathOp::Close => {
+                        if open {
+                            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                            open = false;
+                        }
+                    }
+                }
+            }
+            if open {
+                sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            }
+            sink.Close().ok()?;
+            Some(geo)
         }
     }
 

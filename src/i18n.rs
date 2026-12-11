@@ -69,8 +69,8 @@ pub struct Strings {
     pub accent_sub: &'static str,
     pub zodiac_title: &'static str,
     pub zodiac_sub: &'static str,
-    pub zodiac_aries: &'static str,
-    pub zodiac_leo: &'static str,
+    pub zodiac_none: &'static str,
+    pub zodiac_soon: &'static str,
 
     pub align_title: &'static str,
     pub align_sub: &'static str,
@@ -229,8 +229,8 @@ const EN: Strings = Strings {
     accent_sub: "Visualizer, slider & highlights",
     zodiac_title: "Zodiac Glass",
     zodiac_sub: "Sign-colored glass & accent",
-    zodiac_aries: "Aries",
-    zodiac_leo: "Leo",
+    zodiac_none: "None",
+    zodiac_soon: "Soon",
 
     align_title: "Island Position",
     align_sub: "Drag Island anywhere or pick preset",
@@ -386,8 +386,8 @@ const VI: Strings = Strings {
     accent_sub: "Sóng nhạc, thanh trượt & điểm nhấn",
     zodiac_title: "Kính cung hoàng đạo",
     zodiac_sub: "Kính & màu nhấn theo cung",
-    zodiac_aries: "Bạch Dương",
-    zodiac_leo: "Sư Tử",
+    zodiac_none: "Chưa chọn",
+    zodiac_soon: "Sắp có",
 
     align_title: "Vị trí Island",
     align_sub: "Kéo thả tự do mọi nơi hoặc chọn nhanh",
@@ -543,8 +543,8 @@ const ZH: Strings = Strings {
     accent_sub: "频谱、滑块与高亮颜色",
     zodiac_title: "星座玻璃",
     zodiac_sub: "按星座着色的玻璃与强调色",
-    zodiac_aries: "白羊座",
-    zodiac_leo: "狮子座",
+    zodiac_none: "未选择",
+    zodiac_soon: "即将推出",
 
     align_title: "灵动岛位置",
     align_sub: "随意拖动灵动岛或选择预设位置",
@@ -764,5 +764,73 @@ pub fn notif_duration_sub(lang: Lang, secs: u32) -> String {
         Lang::En => format!("Auto-dismiss notification banner after {secs}s"),
         Lang::Vi => format!("Tự bỏ qua banner thông báo sau {secs} giây"),
         Lang::Zh => format!("{secs} 秒后自动关闭通知横幅"),
+    }
+}
+
+/// Display name of a zodiac sign id (falls back to the id itself).
+pub fn zodiac_name(lang: Lang, id: &str) -> &'static str {
+    const NAMES: [(&str, &str, &str, &str); 12] = [
+        ("aquarius", "Aquarius", "Bảo Bình", "水瓶座"),
+        ("pisces", "Pisces", "Song Ngư", "双鱼座"),
+        ("aries", "Aries", "Bạch Dương", "白羊座"),
+        ("taurus", "Taurus", "Kim Ngưu", "金牛座"),
+        ("gemini", "Gemini", "Song Tử", "双子座"),
+        ("cancer", "Cancer", "Cự Giải", "巨蟹座"),
+        ("leo", "Leo", "Sư Tử", "狮子座"),
+        ("virgo", "Virgo", "Xử Nữ", "处女座"),
+        ("libra", "Libra", "Thiên Bình", "天秤座"),
+        ("scorpio", "Scorpio", "Bọ Cạp", "天蝎座"),
+        ("sagittarius", "Sagittarius", "Nhân Mã", "射手座"),
+        ("capricorn", "Capricorn", "Ma Kết", "摩羯座"),
+    ];
+    NAMES
+        .iter()
+        .find(|n| n.0 == id)
+        .map(|n| match lang {
+            Lang::En => n.1,
+            Lang::Vi => n.2,
+            Lang::Zh => n.3,
+        })
+        .unwrap_or("?")
+}
+
+pub fn zodiac_element(lang: Lang, e: crate::zodiac::Element) -> &'static str {
+    use crate::zodiac::Element::*;
+    match (lang, e) {
+        (Lang::En, Fire) => "Fire",
+        (Lang::En, Earth) => "Earth",
+        (Lang::En, Air) => "Air",
+        (Lang::En, Water) => "Water",
+        (Lang::Vi, Fire) => "Lửa",
+        (Lang::Vi, Earth) => "Đất",
+        (Lang::Vi, Air) => "Khí",
+        (Lang::Vi, Water) => "Nước",
+        (Lang::Zh, Fire) => "火象",
+        (Lang::Zh, Earth) => "土象",
+        (Lang::Zh, Air) => "风象",
+        (Lang::Zh, Water) => "水象",
+    }
+}
+
+/// "20/1 – 18/2 · Khí" style meta line for a picker tile; `with_element: false` drops the
+/// element when the line would not fit.
+pub fn zodiac_meta(lang: Lang, sign: &crate::zodiac::ZodiacSign, with_element: bool) -> String {
+    const MON: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let ((sm, sd), (em, ed)) = (sign.start, sign.end);
+    let dates = match lang {
+        Lang::En => format!(
+            "{} {sd}–{} {ed}",
+            MON[(sm as usize).saturating_sub(1) % 12],
+            MON[(em as usize).saturating_sub(1) % 12]
+        ),
+        Lang::Vi => format!("{sd}/{sm} – {ed}/{em}"),
+        Lang::Zh => format!("{sm}/{sd}–{em}/{ed}"),
+    };
+    if with_element {
+        format!("{dates} · {}", zodiac_element(lang, sign.element))
+    } else {
+        dates
     }
 }

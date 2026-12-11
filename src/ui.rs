@@ -102,6 +102,9 @@ pub enum WidgetAction {
     SelectAudioDevice(String),
     OpenStudio,
     CloseStudio,
+    OpenZodiacPage,
+    CloseZodiacPage,
+    ClearZodiac,
     CollapseAll,
     SelectTab(StudioTab),
     TrimRam,
@@ -207,6 +210,8 @@ struct IdleTextMetrics {
     fps_w: f32,
     priv_w: f32,
     right_total: f32,
+    /// Leading zodiac glyph + its gap (0 when no zodiac glass is active).
+    zodiac_w: f32,
 }
 
 #[derive(Clone, Default)]
@@ -227,6 +232,10 @@ pub struct UiState {
 
     pub expanded: bool,
     pub settings_open: bool,
+    /// Studio is showing the 12-sign zodiac picker page instead of its tabs.
+    pub zodiac_page_open: bool,
+    /// Glass tab scroll offset to restore when the zodiac page closes.
+    zodiac_return_scroll: f32,
     pub audio_picker_open: bool,
     pub picker_scroll_y: f32,
     pub picker_max_scroll: f32,
@@ -338,6 +347,8 @@ impl UiState {
             stats: SystemStats::default(),
             expanded: false,
             settings_open: false,
+            zodiac_page_open: false,
+            zodiac_return_scroll: 0.0,
             audio_picker_open: false,
             picker_scroll_y: 0.0,
             picker_max_scroll: 0.0,
@@ -538,6 +549,7 @@ impl UiState {
         }
         self.expanded = true;
         self.settings_open = false;
+        self.zodiac_page_open = false;
         self.audio_picker_open = false;
         self.expanded_panel = ExpandedPanel::Shelf;
         self.dirty = true;
@@ -1564,16 +1576,29 @@ impl UiState {
                 WidgetAction::OpenStudio => {
                     self.expanded = true;
                     self.settings_open = true;
+                    self.zodiac_page_open = false;
                     self.audio_picker_open = false;
                     self.scroll_y = 0.0;
                 }
+                WidgetAction::OpenZodiacPage => {
+                    self.zodiac_page_open = true;
+                    self.zodiac_return_scroll = self.scroll_y;
+                    self.scroll_y = 0.0;
+                }
+                WidgetAction::CloseZodiacPage => {
+                    self.zodiac_page_open = false;
+                    // Clamped against the Glass tab's real height on the next frame.
+                    self.scroll_y = self.zodiac_return_scroll;
+                }
                 WidgetAction::CloseStudio => {
                     self.settings_open = false;
+                    self.zodiac_page_open = false;
                     self.focused_field = None;
                     effects.push(UiEffect::SetFocusable(false));
                 }
                 WidgetAction::CollapseAll => {
                     self.settings_open = false;
+                    self.zodiac_page_open = false;
                     self.expanded = false;
                     self.audio_picker_open = false;
                     self.focused_field = None;
@@ -1582,6 +1607,7 @@ impl UiState {
                 }
                 WidgetAction::SelectTab(tab) => {
                     self.studio_tab = tab;
+                    self.zodiac_page_open = false;
                     self.scroll_y = 0.0;
                 }
                 WidgetAction::TrimRam => effects.push(UiEffect::TrimRam),
@@ -1615,11 +1641,13 @@ impl UiState {
                     effects.push(UiEffect::SaveConfig);
                 }
                 WidgetAction::SetGlassPreset(p) => {
-                    self.config.glass_preset = p.to_string();
-                    // A zodiac glass brings its sign's accent; the user can still override it.
-                    if let Some((_, z)) = crate::zodiac::theme(p) {
-                        self.config.accent_color = z.accent.to_string();
-                    }
+                    // A zodiac glass brings its sign's accent; the previous accent is remembered
+                    // and comes back when the user leaves zodiac glass.
+                    self.config.set_glass_preset(p);
+                    effects.push(UiEffect::SaveConfig);
+                }
+                WidgetAction::ClearZodiac => {
+                    self.config.clear_zodiac();
                     effects.push(UiEffect::SaveConfig);
                 }
                 WidgetAction::ToggleAmbientGlow => {
@@ -2294,6 +2322,9 @@ impl UiState {
                 ^ (((self.config.scale * 100.0).round() as u64) << 12)
                 ^ (((self.config.font_scale * 100.0).round() as u64) << 4)
                 ^ (self.config.font_family.len() as u64)
+                ^ (crate::zodiac::theme(&self.config.glass_preset)
+                    .map_or(0, |(i, _)| i as u64 + 1)
+                    .wrapping_mul(0x9E37_79B9_7F4A_7C15))
                 ^ minute.wrapping_mul(2654435761);
             if sig != self.idle_width_sig {
                 self.idle_width_sig = sig;
@@ -2836,6 +2867,13 @@ impl UiState {
             0.0
         };
 
+        // Active zodiac glass: its glyph leads the pill (14 DIP + 8 DIP gap).
+        let zg = if crate::zodiac::theme(&self.config.glass_preset).is_some() {
+            22.0 * s
+        } else {
+            0.0
+        };
+
         let mut right_w = 0.0f32;
         let mut r_items = 0;
         if focus_w > 0.0 {
@@ -2891,6 +2929,7 @@ impl UiState {
             fps_w,
             priv_w,
             right_total: right_w,
+            zodiac_w: zg,
         };
 
         let left_pad = if has_media { 9.0 * s } else { 14.0 * s };
@@ -2898,13 +2937,13 @@ impl UiState {
         let group_gap = 12.0 * s;
 
         let total = if has_media && has_right {
-            (left_pad + left_w + group_gap + right_w + right_pad).ceil()
+            (left_pad + zg + left_w + group_gap + right_w + right_pad).ceil()
         } else if has_media {
-            (left_w + 18.0 * s).ceil()
+            (left_w + 18.0 * s + zg).ceil()
         } else if has_right {
-            (right_w + 28.0 * s).ceil()
+            (right_w + 28.0 * s + zg).ceil()
         } else {
-            (120.0 * s).ceil()
+            (120.0 * s + zg).ceil()
         };
 
         self.idle_measured_w = total.clamp(84.0, 410.0);
@@ -3565,33 +3604,50 @@ impl UiState {
             }
         };
 
+        // Leading zodiac glyph (sized by `update_idle_width`, which reserves `zodiac_w`).
+        let zg = m.zodiac_w;
+        let zsign = crate::zodiac::theme(&self.config.glass_preset)
+            .and_then(|(_, t)| crate::zodiac::sign(t.id).map(|sg| (sg, t.glow)));
+        let draw_zglyph = |r: &mut NativeRenderer, x: f32| {
+            if let (true, Some((sg, (gr, gg, gb)))) = (zg > 0.0, zsign) {
+                let gs = 14.0 * s;
+                r.stroke_glyph(sg.id, sg.glyph, x, mid_y - gs * 0.5, gs, 1.7 * s, Rgba::new(gr, gg, gb, 0.95));
+            }
+        };
+
         if has_media && has_right {
             // Clean tight Dynamic Island layout: concentric album art on left, status on right, no divider!
-            let content_w = left_w + group_gap + right_total;
+            let content_w = zg + left_w + group_gap + right_total;
             let start_x = if cw >= content_w + left_pad + 10.0 * s {
                 cx + left_pad
             } else {
                 (mid_x - content_w * 0.5).max(cx + 6.0 * s)
             };
+            draw_zglyph(r, start_x);
             draw_media_group(
                 r,
-                start_x,
+                start_x + zg,
                 self.art.as_ref(),
                 self.media.is_playing,
                 self.eq_phase,
             );
-            draw_right_group(r, start_x + left_w + group_gap);
+            draw_right_group(r, start_x + zg + left_w + group_gap);
         } else if has_media {
+            let start_x = mid_x - (zg + left_w) * 0.5;
+            draw_zglyph(r, start_x);
             draw_media_group(
                 r,
-                mid_x - left_w * 0.5,
+                start_x + zg,
                 self.art.as_ref(),
                 self.media.is_playing,
                 self.eq_phase,
             );
         } else if has_right {
-            draw_right_group(r, mid_x - right_total * 0.5);
+            let start_x = mid_x - (zg + right_total) * 0.5;
+            draw_zglyph(r, start_x);
+            draw_right_group(r, start_x + zg);
         } else {
+            draw_zglyph(r, cx + 14.0 * s);
             let s_tr = i18n::tr(Lang::from_code(&self.config.language));
             r.draw_text(
                 s_tr.app_name,
@@ -5460,9 +5516,10 @@ impl UiState {
             action: WidgetAction::MediaNext,
         });
 
+        let viz_x = cx + pad_x + 128.0;
         draw_visualizer_scaled(
             r,
-            cx + pad_x + 128.0,
+            viz_x,
             ctrl_y,
             1.0,
             self.media.is_playing,
@@ -5473,14 +5530,29 @@ impl UiState {
             accent,
         );
 
-        // Zodiac glass: the sign's constellation as a small emblem in the empty stretch
-        // between the visualizer and the volume control.
+        // Zodiac glass: the sign's glyph + constellation as a small emblem in the empty
+        // stretch between the visualizer and the volume control.
         if let Some((_, z)) = crate::zodiac::theme(&self.config.glass_preset) {
             let gap_l = cx + pad_x + 128.0 + 44.0;
             let gap_r = cx + cw - pad_r - 134.0 - 14.0;
             if gap_r - gap_l >= 60.0 {
                 let fade = if self.ctrl_passthrough { 0.42 } else { 1.0 };
-                draw_constellation(r, z, (gap_l + gap_r) * 0.5, ctrl_y, gap_r - gap_l, 30.0, fade);
+                // Constellation centered in the gap; the glyph sits midway between the
+                // visualizer's right edge (~17 DIP wide) and the constellation's left edge.
+                let gsz = 18.0;
+                let max_h = 30.0;
+                let con_w = (gap_r - gap_l).min(max_h / z.constellation.aspect);
+                let con_mid = (gap_l + gap_r) * 0.5;
+                draw_constellation(r, z, con_mid, ctrl_y, con_w, max_h, fade);
+                if let Some(sg) = crate::zodiac::sign(z.id) {
+                    let viz_r = viz_x + 17.0;
+                    let con_l = con_mid - con_w * 0.5;
+                    if con_l - viz_r >= gsz + 8.0 {
+                        let gx = (viz_r + con_l) * 0.5 - gsz * 0.5;
+                        let (gr, gg, gb) = z.glow;
+                        r.stroke_glyph(sg.id, sg.glyph, gx, ctrl_y - gsz * 0.5, gsz, 1.6, Rgba::new(gr, gg, gb, 0.92 * fade));
+                    }
+                }
             }
         }
 
@@ -5683,6 +5755,11 @@ impl UiState {
         let inner_w = cw - pad * 2.0;
         let lang = Lang::from_code(&self.config.language);
         let tr = i18n::tr(lang);
+
+        if self.zodiac_page_open {
+            self.render_zodiac_page(r, cx, cy, cw, ch, lang, family, fscale, base_w, crisp);
+            return;
+        }
 
         // Top Row: Back + Title + [EN | VI | 中文] + Close X
         let back_rect = RectF {
@@ -6225,37 +6302,9 @@ impl UiState {
                 }
                 y += 42.0;
 
-                // Zodiac Glass: sign-colored glass presets that also set the accent.
-                let zodiac_pills: Vec<(&str, bool, WidgetAction)> = crate::zodiac::THEMES
-                    .iter()
-                    .map(|z| {
-                        let lbl = match z.id {
-                            "aries" => tr.zodiac_aries,
-                            "leo" => tr.zodiac_leo,
-                            other => other,
-                        };
-                        (
-                            lbl,
-                            self.config.glass_preset == z.id,
-                            WidgetAction::SetGlassPreset(z.id),
-                        )
-                    })
-                    .collect();
-                y = self.draw_pills_row(
-                    r,
-                    inner_x,
-                    y,
-                    row_w,
-                    view_y,
-                    view_h,
-                    tr.zodiac_title,
-                    tr.zodiac_sub,
-                    &zodiac_pills,
-                    accent,
-                    family,
-                    fscale,
-                    base_w,
-                    crisp,
+                // Zodiac Glass: one entry row that opens the 12-sign picker page.
+                y = self.draw_zodiac_entry_row(
+                    r, inner_x, y, row_w, view_y, view_h, lang, family, fscale, base_w, crisp,
                 );
 
                 let op_pct = (self.config.glass_opacity * 100.0).round();
@@ -7356,6 +7405,271 @@ impl UiState {
         y + h + 8.0
     }
 
+    /// Glass tab row: title + sub on the left, the current sign as a chip (glyph coin + name)
+    /// and a chevron on the right. The whole row opens the zodiac picker page.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_zodiac_entry_row(
+        &mut self,
+        r: &mut NativeRenderer,
+        x: f32,
+        y: f32,
+        w: f32,
+        view_y: f32,
+        view_h: f32,
+        lang: Lang,
+        family: &str,
+        fscale: f32,
+        base_w: u16,
+        crisp: bool,
+    ) -> f32 {
+        let tr = i18n::tr(lang);
+        let h = 48.0;
+        let row = RectF { x, y, w, h };
+        let hov = row.contains(self.mouse_x, self.mouse_y);
+        r.fill_rounded_rect(x, y, w, h, 14.0, Rgba::new(1.0, 1.0, 1.0, if hov { 0.14 } else { 0.08 }));
+
+        // Chevron
+        let chev_x = x + w - 16.0;
+        let mid_y = y + h * 0.5;
+        let chev_c = Rgba::new(1.0, 1.0, 1.0, if hov { 0.85 } else { 0.55 });
+        r.draw_line(chev_x - 2.0, mid_y - 4.0, chev_x + 2.0, mid_y, 1.6, chev_c);
+        r.draw_line(chev_x + 2.0, mid_y, chev_x - 2.0, mid_y + 4.0, 1.6, chev_c);
+
+        // Chip: coin + name, or "None"
+        let current = crate::zodiac::sign(&self.config.glass_preset)
+            .and_then(|sg| sg.theme().map(|(_, t)| (sg, t)));
+        let label = match current {
+            Some((sg, _)) => i18n::zodiac_name(lang, sg.id),
+            None => tr.zodiac_none,
+        };
+        let txt_w = r.measure_text_width(label, family, 11.0 * fscale, 600).ceil();
+        let coin = 18.0;
+        let chip_w = if current.is_some() { 4.0 + coin + 6.0 + txt_w + 10.0 } else { txt_w + 20.0 };
+        let chip_h = 24.0;
+        let chip_x = chev_x - 12.0 - chip_w;
+        let chip_y = mid_y - chip_h * 0.5;
+        r.fill_rounded_rect(chip_x, chip_y, chip_w, chip_h, 12.0, Rgba::new(1.0, 1.0, 1.0, 0.10));
+        let mut tx = chip_x + 10.0;
+        if let Some((sg, t)) = current {
+            let (ccx, ccy) = (chip_x + 4.0, mid_y - coin * 0.5);
+            r.fill_rounded_rect_vgradient(ccx, ccy, coin, coin, coin * 0.5, zodiac_stops(t), 1.0);
+            r.draw_rounded_rect(ccx, ccy, coin, coin, coin * 0.5, 1.0, Rgba::new(1.0, 1.0, 1.0, 0.45));
+            r.stroke_glyph(sg.id, sg.glyph, ccx + 3.0, ccy + 3.0, 12.0, 2.2, Rgba::new(1.0, 1.0, 1.0, 0.96));
+            tx = ccx + coin + 6.0;
+        }
+        r.draw_text(
+            label,
+            tx,
+            chip_y,
+            txt_w + 4.0,
+            chip_h,
+            family,
+            11.0 * fscale,
+            600,
+            Rgba::new(1.0, 1.0, 1.0, if current.is_some() { 0.96 } else { 0.70 }),
+            TextAlign::Left,
+            crisp,
+        );
+
+        let label_w = (chip_x - x - 22.0).max(110.0);
+        r.draw_text(
+            tr.zodiac_title,
+            x + 12.0,
+            y + 7.0,
+            label_w,
+            17.0,
+            family,
+            12.0 * fscale,
+            600,
+            Rgba::new(1.0, 1.0, 1.0, 0.96),
+            TextAlign::Left,
+            crisp,
+        );
+        r.draw_text(
+            tr.zodiac_sub,
+            x + 12.0,
+            y + 24.0,
+            label_w,
+            16.0,
+            family,
+            11.0 * fscale,
+            base_w,
+            Rgba::new(1.0, 1.0, 1.0, 0.65),
+            TextAlign::Left,
+            crisp,
+        );
+
+        if row.y + row.h > view_y && row.y < view_y + view_h {
+            self.widgets.push(HitItem {
+                rect: row,
+                action: WidgetAction::OpenZodiacPage,
+            });
+        }
+        y + h + 8.0
+    }
+
+    /// The zodiac picker: back + title header, then all 12 signs as a 4 × 3 grid of glass
+    /// swatches in calendar order. Signs without a palette yet are dimmed and not clickable.
+    #[allow(clippy::too_many_arguments)]
+    fn render_zodiac_page(
+        &mut self,
+        r: &mut NativeRenderer,
+        cx: f32,
+        cy: f32,
+        cw: f32,
+        ch: f32,
+        lang: Lang,
+        family: &str,
+        fscale: f32,
+        base_w: u16,
+        crisp: bool,
+    ) {
+        let tr = i18n::tr(lang);
+        let pad = 16.0;
+        let inner_x = cx + pad;
+        let inner_w = cw - pad * 2.0;
+        self.max_scroll = 0.0;
+
+        // Header: back (to the Glass tab) + title + close
+        let back = RectF { x: inner_x, y: cy + 14.0, w: 28.0, h: 28.0 };
+        let back_hov = back.contains(self.mouse_x, self.mouse_y);
+        r.fill_circle(back.x + 14.0, back.y + 14.0, 14.0, Rgba::new(1.0, 1.0, 1.0, if back_hov { 0.24 } else { 0.12 }));
+        draw_back_icon(r, back.x + 14.0, back.y + 14.0, Rgba::new(1.0, 1.0, 1.0, 0.94));
+        self.widgets.push(HitItem { rect: back, action: WidgetAction::CloseZodiacPage });
+
+        let close = RectF { x: inner_x + inner_w - 28.0, y: cy + 14.0, w: 28.0, h: 28.0 };
+        let close_hov = close.contains(self.mouse_x, self.mouse_y);
+        r.fill_circle(close.x + 14.0, close.y + 14.0, 14.0, Rgba::new(1.0, 1.0, 1.0, if close_hov { 0.24 } else { 0.12 }));
+        draw_close_icon(r, close.x + 14.0, close.y + 14.0, Rgba::new(1.0, 1.0, 1.0, 0.94));
+        self.widgets.push(HitItem { rect: close, action: WidgetAction::CollapseAll });
+
+        r.draw_text(
+            tr.zodiac_title,
+            inner_x + 36.0,
+            cy + 14.0,
+            inner_w - 72.0,
+            28.0,
+            family,
+            13.5 * fscale,
+            700,
+            Rgba::new(1.0, 1.0, 1.0, 0.96),
+            TextAlign::Left,
+            crisp,
+        );
+
+        // 4 × 3 grid
+        let gap = 6.0;
+        let grid_y = cy + 52.0;
+        let tile_w = (inner_w - gap * 3.0) / 4.0;
+        let tile_h = ((cy + ch - 14.0 - grid_y - gap * 2.0) / 3.0).clamp(92.0, 112.0);
+        for (i, sg) in crate::zodiac::SIGNS.iter().enumerate() {
+            let tx = inner_x + (i % 4) as f32 * (tile_w + gap);
+            let ty = grid_y + (i / 4) as f32 * (tile_h + gap);
+            let rect = RectF { x: tx, y: ty, w: tile_w, h: tile_h };
+            let theme = sg.theme().map(|(_, t)| t);
+            let active = theme.is_some() && self.config.glass_preset == sg.id;
+            let hov = theme.is_some() && rect.contains(self.mouse_x, self.mouse_y);
+            let op = if theme.is_some() { 1.0 } else { 0.42 };
+
+            let stops = theme.map(zodiac_stops).unwrap_or([
+                Rgba::new(0.30, 0.32, 0.38, 1.0),
+                Rgba::new(0.09, 0.10, 0.13, 1.0),
+                Rgba::new(0.22, 0.23, 0.28, 1.0),
+            ]);
+            r.fill_rounded_rect_vgradient(tx, ty, tile_w, tile_h, 14.0, stops, op);
+            let (bw, ba) = if active {
+                (1.5, 0.75)
+            } else if hov {
+                (1.0, 0.45)
+            } else {
+                (1.0, 0.14 * op)
+            };
+            r.draw_rounded_rect(tx, ty, tile_w, tile_h, 14.0, bw, Rgba::new(1.0, 1.0, 1.0, ba));
+
+            let art_bottom = ty + tile_h - 40.0;
+            match theme {
+                Some(t) => {
+                    let (gr, gg, gb) = t.glow;
+                    r.stroke_glyph(sg.id, sg.glyph, tx + 8.0, ty + 7.0, 18.0, 1.7, Rgba::new(gr, gg, gb, 0.95));
+                    // Constellation to the right of the glyph, above the labels.
+                    let (bx, bw) = (tx + 32.0, tile_w - 40.0);
+                    let (by, bh) = (ty + 10.0, (art_bottom - ty - 10.0).max(20.0));
+                    draw_constellation(r, t, bx + bw * 0.5, by + bh * 0.5, bw, bh, 1.0);
+                }
+                None => {
+                    // No palette or star data yet: the glyph alone, centered, plus "Soon".
+                    let gs = 28.0;
+                    let gy = ty + ((art_bottom - ty) - gs) * 0.5 + 2.0;
+                    r.stroke_glyph(sg.id, sg.glyph, tx + (tile_w - gs) * 0.5, gy, gs, 1.5, Rgba::new(1.0, 1.0, 1.0, 0.70 * op));
+                    r.draw_text(
+                        tr.zodiac_soon,
+                        tx + 8.0,
+                        ty + 5.0,
+                        tile_w - 16.0,
+                        16.0,
+                        family,
+                        11.0 * fscale,
+                        600,
+                        Rgba::new(1.0, 1.0, 1.0, 0.9 * op),
+                        TextAlign::Right,
+                        crisp,
+                    );
+                }
+            }
+
+            if active {
+                // ✓ marks the current sign; on hover it turns into × (click again to deselect).
+                let (kx, ky) = (tx + tile_w - 15.0, ty + 15.0);
+                if hov {
+                    r.fill_circle(kx, ky, 8.0, Rgba::new(1.0, 1.0, 1.0, 0.92));
+                    draw_close_icon(r, kx, ky, Rgba::new(0.06, 0.07, 0.10, 1.0));
+                } else {
+                    let acc = theme.map(|t| Rgba::from_hex(t.accent, 1.0)).unwrap_or(Rgba::new(1.0, 1.0, 1.0, 1.0));
+                    r.fill_circle(kx, ky, 8.0, acc);
+                    draw_check_icon(r, kx, ky, Rgba::new(0.06, 0.07, 0.10, 1.0));
+                }
+            }
+
+            let name = i18n::zodiac_name(lang, sg.id);
+            r.draw_text(
+                name,
+                tx + 9.0,
+                ty + tile_h - 37.0,
+                tile_w - 14.0,
+                17.0,
+                family,
+                11.5 * fscale,
+                700,
+                Rgba::new(1.0, 1.0, 1.0, 0.98 * op),
+                TextAlign::Left,
+                crisp,
+            );
+            let meta_size = 11.0 * fscale;
+            let mut meta = i18n::zodiac_meta(lang, sg, true);
+            if r.measure_text_width(&meta, family, meta_size, base_w) > tile_w - 16.0 {
+                meta = i18n::zodiac_meta(lang, sg, false);
+            }
+            r.draw_text(
+                &meta,
+                tx + 9.0,
+                ty + tile_h - 21.0,
+                tile_w - 14.0,
+                15.0,
+                family,
+                meta_size,
+                base_w,
+                Rgba::new(1.0, 1.0, 1.0, 0.74 * op),
+                TextAlign::Left,
+                crisp,
+            );
+
+            if theme.is_some() {
+                let action = if active { WidgetAction::ClearZodiac } else { WidgetAction::SetGlassPreset(sg.id) };
+                self.widgets.push(HitItem { rect, action });
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn draw_pills_row(
         &mut self,
@@ -7863,6 +8177,12 @@ impl UiState {
             });
         }
     }
+}
+
+/// A zodiac theme's glass body as the three gradient stops used by picker swatches.
+fn zodiac_stops(t: &crate::zodiac::ZodiacTheme) -> [Rgba; 3] {
+    let c = |(r, g, b): crate::zodiac::Rgb| Rgba::new(r, g, b, 1.0);
+    [c(t.top), c(t.mid), c(t.bot)]
 }
 
 /// A zodiac sign's star map fitted in a box centered on (`mx`, `my`): soft halo + core per
